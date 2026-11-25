@@ -62,6 +62,23 @@ one per GPU. `tools/launch.sh` uses `--nproc_per_node 1`; generated configs keep
 - Short-test observation (3 epochs, C10 sym90): 2-D AUROC 0.52 vs 1-D 0.67 — the GMM split off a pile
   of samples with s2 ≈ 1 instead of clean vs noisy. To be re-checked after a real warm-up (Step 7).
 
+### 3.3 Confidence-based negative-pair weighting — `models/tcl/weighted_contrastive_loss.py`
+- Config: `method: weighted_negative`, `tau`, `neg_r`. A negative pair whose two images are both
+  predicted with confidence > `tau` as the same class gets weight `neg_r` in the InfoNCE denominator
+  (implemented as `+log(neg_r)` on its logit). Positive pair weight 1; self-pairs excluded.
+- Predictions = mean softmax of both views, detached, from the same forward pass (in-batch negatives,
+  no queue, so nothing is stale). Original `utils/infonce.InstanceLoss` is unchanged and is used
+  during warm-up.
+- Logged per epoch (means over iterations): fraction of down-weighted negative pairs, fraction of
+  confident images, confidence distribution (mean, p90, > 0.5 / 0.8 / 0.9), and — using clean labels
+  for diagnosis only — precision/recall of down-weighted pairs w.r.t. the true class. Feature k-NN:
+  `val_knn_acc_noisy` per epoch, `test_knn_acc` at the end.
+- Verified: `neg_r: 1` is bit-identical to the baseline (loss and gradients in a unit test with
+  flagged pairs; full training in deterministic mode).
+- Short-test observation: after 3 epochs no image reaches confidence 0.8 (mean 0.33), so with
+  tau 0.8/0.9 nothing is down-weighted yet. A tau = 0.3 path test down-weighted 9.6% of pairs
+  without errors (precision 19% early in training). Whether tau is reached later: Step 7.
+
 ## Checking a modification against the baseline
 Normal GPU training is **not** bit-reproducible (cuDNN benchmark mode): two identical baseline runs
 already differ from iteration 2. For equivalence checks only, add `deterministic: true` and

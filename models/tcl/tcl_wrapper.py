@@ -161,6 +161,7 @@ class SimCLRWrapper(Wrapper):
                                             T=T)
         from utils.infonce import InstanceLoss
         self.loss = InstanceLoss(T)
+        self.neg_loss = None  # [AML project] 3.3: WeightedInstanceLoss, set by TCL.set_model
 
     def inference(self, im_w, im_q, im_k):
         im_mix, mix_randind, mix_lam = mixup(torch.cat([im_w, im_q, im_k]), alpha=self.mixup_alpha)
@@ -183,7 +184,22 @@ class SimCLRWrapper(Wrapper):
             from utils.gather_layer import GatherLayer
             q1 = torch.cat(GatherLayer.apply(q1), dim=0)
             q2 = torch.cat(GatherLayer.apply(q2), dim=0)
-        contrastive_loss = self.loss(q1, q2)
+        if self.neg_loss is None or self.warmup:
+            contrastive_loss = self.loss(q1, q2)          # original TCL loss (also during warm-up)
+            return contrastive_loss
+        # [AML project] 3.3: per-image prediction = mean softmax of both views, no gradient
+        with torch.no_grad():
+            probs = 0.5 * (F.softmax(q_logits1.detach(), dim=1) + F.softmax(q_logits2.detach(), dim=1))
+            clean = self.diag_clean_labels[indices] if getattr(self, 'diag_clean_labels', None) is not None else None
+            if dist.is_initialized():
+                gp = [torch.zeros_like(probs) for _ in range(dist.get_world_size())]
+                dist.all_gather(gp, probs)
+                probs = torch.cat(gp, dim=0)
+                if clean is not None:
+                    gc = [torch.zeros_like(clean) for _ in range(dist.get_world_size())]
+                    dist.all_gather(gc, clean)
+                    clean = torch.cat(gc, dim=0)
+        contrastive_loss = self.neg_loss(q1, q2, probs, clean_labels=clean)
         return contrastive_loss
 
     def forward_loss(self, im_w, im_q, im_k, indices):

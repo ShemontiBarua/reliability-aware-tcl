@@ -31,6 +31,18 @@ class TCL(TrainTask):
             raise NotImplemented
         tcl.register_buffer('pseudo_labels', self.gt_labels.cpu())
 
+        # [AML project] 3.3 negative-pair weighting
+        self.neg_weighting = opt.method == 'weighted_negative'
+        if self.neg_weighting:
+            from .weighted_contrastive_loss import WeightedInstanceLoss
+            tcl.neg_loss = WeightedInstanceLoss(opt.temp, opt.tau, opt.neg_r)
+            # TRUE labels, used ONLY for the diagnostic precision/recall of down-weighted pairs
+            clean = self.create_dataset(opt.data_folder, opt.dataset, train=True, transform=None,
+                                        split_file=opt.split_file,
+                                        split_part='train' if opt.split_file else None)[0].targets
+            tcl.register_buffer('diag_clean_labels', torch.as_tensor(np.asarray(clean)).long(), persistent=False)
+        self._neg_acc = {}
+
         if opt.syncbn:
             tcl = torch.nn.SyncBatchNorm.convert_sync_batchnorm(tcl)
 
@@ -106,6 +118,10 @@ class TCL(TrainTask):
         loss.backward()
         self.optimizer.step()
         self.logger.msg([contrastive_loss, cls_loss1, cls_loss2, ent_loss, ne_loss, align_loss], n_iter)
+        if self.neg_weighting and not is_warmup:
+            for k, v in self.tcl.module.neg_loss.last_stats.items():
+                tot, cnt = self._neg_acc.get(k, (0.0, 0))
+                self._neg_acc[k] = (tot + v, cnt + 1)
         if opt.debug_trace:
             from utils.ops import is_root_worker
             if is_root_worker():
@@ -242,6 +258,12 @@ class TCL(TrainTask):
     def extra_epoch_stats(self, is_clean, confidence):
         """[AML project] hook: each modification can add its own diagnostics to history.jsonl."""
         stats = {}
+        if getattr(self, 'neg_weighting', False):
+            # epoch means over training iterations (empty during warm-up)
+            stats['neg_active'] = int(bool(self._neg_acc))
+            for k, (tot, cnt) in self._neg_acc.items():
+                stats[k] = tot / cnt
+            self._neg_acc = {}
         if getattr(self, '_dual', None) is not None:
             from sklearn.metrics import roc_auc_score
             d = self._dual
