@@ -73,6 +73,8 @@ class TCL(TrainTask):
         parser.add_argument('--beta', type=float, default=0.0, help='temporal smoothing factor (0 = baseline)')
         parser.add_argument('--tau', type=float, default=0.9, help='confidence threshold for negative weighting')
         parser.add_argument('--neg_r', type=float, default=1.0, help='negative-pair weight (1 = baseline)')
+        parser.add_argument('--dual_disable', action='store_true',
+                            help='3.2 switched off: method dual_signal but original detector output is used')
         parser.add_argument('--deterministic', action='store_true',
                             help='bit-reproducible GPU algorithms (equivalence checks only; slower)')
         parser.add_argument('--debug_trace', action='store_true',
@@ -240,6 +242,22 @@ class TCL(TrainTask):
     def extra_epoch_stats(self, is_clean, confidence):
         """[AML project] hook: each modification can add its own diagnostics to history.jsonl."""
         stats = {}
+        if getattr(self, '_dual', None) is not None:
+            from sklearn.metrics import roc_auc_score
+            d = self._dual
+            stats.update(d['stats'])
+            stats['auroc_1d'] = float(roc_auc_score(is_clean, d['w1d']))   # auroc (logged) uses 2-D w_i
+            stats['auroc_s2_only'] = float(roc_auc_score(is_clean, 1.0 - d['s2']))
+            epoch = getattr(self, 'epochs_done', 0)
+            if epoch % 10 == 0 or epoch == self.opt.epochs or epoch == self.opt.warmup_epochs:
+                from utils.ops import is_root_worker
+                if is_root_worker():
+                    import os
+                    sd = osp.join(self.run_dir, 'dual_snapshots')
+                    os.makedirs(sd, exist_ok=True)
+                    np.savez_compressed(osp.join(sd, f'epoch{epoch:03d}.npz'), s1=d['s1'], s2=d['s2'],
+                                        w1d=d['w1d'], w2d=d['w2d'], is_clean=is_clean,
+                                        labels=self.gt_labels.cpu().numpy())
         if self.temporal is not None:
             from sklearn.metrics import roc_auc_score
             stats.update(self.temporal.last_stats)
@@ -354,8 +372,23 @@ class TCL(TrainTask):
         return self.temporal(confidence, active)
 
     def noise_detect(self, cluster_labels, labels, features):
-        """[AML project] hook for 3.2 two-signal detector. Baseline: original TCL detector."""
-        return self.noise_detect_original(cluster_labels, labels, features)
+        """[AML project] hook for 3.2 two-signal detector. Baseline: original TCL detector.
+        The original 1-D detector always runs; its output is the fallback for 3.2."""
+        confidence, context_assignments, centers = self.noise_detect_original(cluster_labels, labels, features)
+        if self.opt.method != 'dual_signal' or self.opt.dual_disable:
+            return confidence, context_assignments, centers
+        from .dual_signal_noise_detector import dual_signal_detect
+        # signal (a): exactly the score the original detector uses
+        s1 = - context_assignments[torch.arange(labels.size(0)), labels]
+        s1 = s1.cpu().numpy()
+        s1 = (s1 - s1.min()) / (s1.max() - s1.min())
+        w1d = confidence.cpu().numpy()
+        w, stats, s2 = dual_signal_detect(s1, cluster_labels.detach().cpu().numpy(), labels.cpu().numpy(),
+                                          self.num_cluster, bool(self.opt.sep_gmm), w1d)
+        self.dual_total_fallbacks = getattr(self, 'dual_total_fallbacks', 0) + stats['dual_num_fallbacks']
+        stats['dual_total_fallbacks'] = self.dual_total_fallbacks
+        self._dual = {'stats': stats, 's1': s1, 's2': s2, 'w1d': w1d, 'w2d': w}
+        return torch.from_numpy(w).float().cuda(), context_assignments, centers
 
     def noise_detect_original(self, cluster_labels, labels, features):
         opt = self.opt

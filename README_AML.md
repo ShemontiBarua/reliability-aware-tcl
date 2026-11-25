@@ -47,6 +47,21 @@ one per GPU. `tools/launch.sh` uses `--nproc_per_node 1`; generated configs keep
 - Verified: `beta: 0` is bit-identical to the baseline (losses at every iteration and w_i at every
   refresh) in deterministic mode.
 
+### 3.2 Two-signal GMM noise detection — `models/tcl/dual_signal_noise_detector.py`
+- Config: `method: dual_signal` (optional `dual_disable: true` = switched off, for checks).
+- 2-component GMM on [prototype mismatch (TCL's own score), classifier mismatch 1 − p(y_i|x_i)],
+  both min-max normalized. Clean component = smallest sum of the two means; w_i = its posterior.
+- Global fit for CIFAR-10 configs; one fit per class when `sep_gmm: true` (CIFAR-100 configs).
+- The original 1-D detector always runs; its output is the fallback (per fit: globally or per class)
+  on error / non-convergence / constant signal (std < 1e-6). Fallbacks are counted.
+- Logged per epoch: `auroc` (2-D w_i), `auroc_1d` (original detector, same epoch), `auroc_s2_only`,
+  `dual_num_fallbacks` / `dual_num_fits`, `dual_total_fallbacks`, reasons, corr(s1, s2).
+  2-D score snapshots for the scatter plot: `dual_snapshots/epochNNN.npz`.
+- Verified: switched off is bit-identical to the baseline (deterministic mode). CIFAR-100 per-class
+  mode: 100 fits per refresh, 0 fallbacks in the short test.
+- Short-test observation (3 epochs, C10 sym90): 2-D AUROC 0.52 vs 1-D 0.67 — the GMM split off a pile
+  of samples with s2 ≈ 1 instead of clean vs noisy. To be re-checked after a real warm-up (Step 7).
+
 ## Checking a modification against the baseline
 Normal GPU training is **not** bit-reproducible (cuDNN benchmark mode): two identical baseline runs
 already differ from iteration 2. For equivalence checks only, add `deterministic: true` and
