@@ -86,6 +86,15 @@ already differ from iteration 2. For equivalence checks only, add `deterministic
 `python tools/compare_runs.py <run_dir_A> <run_dir_B>`. Real experiments run without these flags;
 run-to-run GPU noise is part of the seed variance.
 
+**Epoch budget (team decision, 2026-11-25): 100 epochs, 20 warm-up epochs, for every method and
+dataset** — a reduced-budget comparison (paper: 200 epochs).
+
+## Running many runs (survives disconnects)
+`tools/start_queue.sh <name> <gpu ids> -- <configs...>` starts `tools/run_queue.py` inside a detached
+tmux session `queue_<name>`: one run per GPU, the next config starts when a GPU is free (< 2 GB used),
+finished runs (with `results.json`) are skipped, so the same command can be re-run after a crash.
+Progress: `../logs/queue_<name>.txt`; per-run output: `../logs/<run_name>.log`; `tmux ls` lists sessions.
+
 ## Important code facts
 - `main.py` ignores command-line flags: every setting lives in the `.yml` file.
 - `batch_size` is **per GPU**, and the learning rate is scaled by `total_batch / 256`.
