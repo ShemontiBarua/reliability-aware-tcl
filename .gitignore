@@ -1,1 +1,10 @@
 .idea
+
+# [AML project]
+__pycache__/
+*.pyc
+# external dependency, cloned separately (see README_AML.md)
+torch_clustering/
+configs_smoke/
+configs_generated/
+ckpt/

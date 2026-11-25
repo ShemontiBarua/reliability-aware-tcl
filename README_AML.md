@@ -1,0 +1,55 @@
+# CS 8267 project — shared TCL code base
+
+Upstream: https://github.com/Hzzone/TCL, frozen at commit `86fc890` (branch `shared-baseline`).
+Environment: conda env `tcl_env` (Python 3.10, torch 2.1.2 + CUDA 11.8). Run with `PYTHONNOUSERSITE=1`.
+
+## Folder layout (`/home/sbarua/AML/final_Project/`)
+| Path | Content |
+|---|---|
+| `TCL/` | code (this repo) |
+| `data/` | CIFAR-10, CIFAR-100 (torchvision format), `cifar10n/CIFAR-10_human.pt` |
+| `labels/noise/` | shared noisy-label arrays (one per dataset/noise/seed, plus `cifar10n_worst.npy`) |
+| `labels/splits/` | 45K/5K split per label file and seed (`train`/`val` indices) |
+| `runs/<timestamp>-<run_name>/` | one folder per run: `history.jsonl`, `best.pth`, `results.json`, logs |
+| `logs/<run_name>.log` | stdout of each run |
+
+## What changed vs. upstream (shared, used by every method)
+1. **45K/5K split** — `split_file` option; `create_dataset()` keeps only the `train` part for training and
+   detection, and a separate `val_loader` reads the `val` part with **noisy** labels.
+2. **No per-epoch test evaluation.** Each epoch logs noisy-validation accuracy, validation k-NN accuracy,
+   detection AUROC (clean labels, diagnostic only), estimated clean ratio, epoch time and peak memory to
+   `history.jsonl`.
+3. **Checkpoint rule** — `best.pth` = best noisy-validation accuracy (ties keep the earlier epoch).
+4. **Test once** — after the last epoch, `best.pth` is loaded and the test set is evaluated once →
+   `results.json` (test acc, test k-NN acc, best epoch, actual noise rate, GPU-hours, peak memory).
+5. **Method selector** — config keys `method` (`baseline | temporal | dual_signal | weighted_negative`),
+   `beta`, `tau`, `neg_r`. Defaults reproduce original TCL.
+6. **Hooks for the three modifications** (baseline behaviour unchanged):
+   - 3.1 temporal → `TCL.postprocess_confidence()` in `models/tcl/tcl.py`
+   - 3.2 two-signal → `TCL.noise_detect()` (original kept as `noise_detect_original()`)
+   - 3.3 negative weighting → `forward_contrastive_loss(q1, q2, indices, q_logits1, q_logits2)` in
+     `models/tcl/tcl_wrapper.py` (logits now passed in)
+   - extra diagnostics → return a dict from `TCL.extra_epoch_stats()`; it is added to `history.jsonl`.
+
+## Fixed training setting (team decision, all runs)
+**1 GPU per run × batch 256 × lr 0.03** (= the paper's stated CIFAR setting). Four runs go in parallel,
+one per GPU. `tools/launch.sh` uses `--nproc_per_node 1`; generated configs keep `batch_size: 256`,
+`learning_rate: 0.03`, `num_devices: -1`. Do not change this for any run.
+
+## Important code facts
+- `main.py` ignores command-line flags: every setting lives in the `.yml` file.
+- `batch_size` is **per GPU**, and the learning rate is scaled by `total_batch / 256`.
+  1 GPU × 256 = paper setting (batch 256, lr 0.03).
+- The detector (`psedo_labeling`) re-runs after every epoch (`reassign: 1`).
+- Symmetric noise may re-draw the true class: nominal 90% ≈ 81% actual on CIFAR-10, ≈ 89% on CIFAR-100.
+
+## How to run
+```bash
+conda activate tcl_env; export PYTHONNOUSERSITE=1
+# 1. labels + splits (once)
+python tools/prepare_labels.py --data_folder ../data --cifar10n ../data/cifar10n/CIFAR-10_human.pt --out ../labels
+# 2. configs (one .yml per run)
+python tools/make_configs.py --methods baseline --settings cifar10_sym90 --seeds 0 --epochs 100
+# 3. launch on a free GPU (check nvidia-smi first — shared machine)
+tools/launch.sh 0 configs_generated/baseline_cifar10_sym90_seed0.yml
+```

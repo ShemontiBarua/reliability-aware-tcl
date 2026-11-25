@@ -34,7 +34,12 @@ class TrainTask(object):
         if opt.resume_epoch > 0:
             opt.run_name = opt.resume_name
         self.cur_epoch = 1
-        self.logger = LoggerX(save_root=osp.join('./ckpt', opt.run_name),
+        # [AML project] never overwrite an earlier run's results
+        run_dir = osp.join(opt.output_root, opt.run_name)
+        if opt.resume_epoch == 0 and any(osp.exists(osp.join(run_dir, f))
+                                         for f in ('history.jsonl', 'best.pth', 'results.json')):
+            raise FileExistsError(f'{run_dir} already has results; use a new run_name or delete it on purpose')
+        self.logger = LoggerX(save_root=osp.join(opt.output_root, opt.run_name),
                               enable_wandb=opt.wandb,
                               config=opt,
                               project=opt.project_name,
@@ -92,6 +97,9 @@ class TrainTask(object):
         parser.add_argument('--data_folder', type=str, default='/home/zzhuang/DATASET/clustering',
                             help='path to custom dataset')
         parser.add_argument('--label_file', type=str, default=None, help='path to label file (numpy format)')
+        # [AML project] fixed 45K/5K split (npz with 'train' and 'val' index arrays)
+        parser.add_argument('--split_file', type=str, default=None, help='npz with train/val indices')
+        parser.add_argument('--output_root', type=str, default='./ckpt', help='root folder for run outputs')
         parser.add_argument('--img_size', type=int, default=32, help='parameter for RandomResizedCrop')
         parser.add_argument('--num_cluster', type=int, help='num_cluster')
         parser.add_argument('--test_resized_crop', action='store_true', help='imagenet test transform')
@@ -114,7 +122,7 @@ class TrainTask(object):
 
     @staticmethod
     def create_dataset(data_root, dataset_name, train, transform=None, memory=False, label_file=None,
-                       ):
+                       split_file=None, split_part=None):
         has_subfolder = False
         if dataset_name in ['cifar10', 'cifar20', 'cifar100']:
             dataset_type = {'cifar10': torchvision.datasets.CIFAR10,
@@ -167,6 +175,13 @@ class TrainTask(object):
             noise_ratio = (1 - np.mean(np.array(dataset.targets) == new_labels))
             dataset.targets = new_labels.tolist()
             print(f'load label file from {label_file}, possible noise ratio {noise_ratio}')
+        # [AML project] keep only the requested part of the training set (labels already replaced above)
+        if split_file is not None and split_part is not None:
+            assert train, 'split_file only applies to the training set'
+            idx = np.load(split_file)[split_part]
+            dataset.data = dataset.data[idx]
+            dataset.targets = np.asarray(dataset.targets)[idx].tolist()
+            print(f'split {split_part}: {len(idx)} images from {split_file}')
         return dataset, has_subfolder
 
     def build_dataloader(self,
@@ -179,7 +194,8 @@ class TrainTask(object):
                          train=False,
                          memory=False,
                          data_resample=False,
-                         label_file=None):
+                         label_file=None,
+                         split_part=None):
 
         opt = self.opt
         data_root = opt.data_folder
@@ -187,7 +203,9 @@ class TrainTask(object):
         dataset, has_subfolder = self.create_dataset(data_root, dataset_name,
                                                      train, transform=transform,
                                                      memory=memory,
-                                                     label_file=label_file)
+                                                     label_file=label_file,
+                                                     split_file=opt.split_file if train else None,
+                                                     split_part=split_part)
         labels = dataset.targets
         labels = np.array(labels)
 
@@ -323,7 +341,8 @@ class TrainTask(object):
             sampler=True,
             train=True,
             data_resample=opt.data_resample,
-            label_file=opt.label_file)
+            label_file=opt.label_file,
+            split_part='train')
         if sampler is None:
             sampler = train_loader.sampler
         self.logger.msg_str(f'set train dataloader with {len(train_loader)} iterations...')
@@ -346,8 +365,22 @@ class TrainTask(object):
                                               batch_size=opt.batch_size,
                                               sampler=True,
                                               memory=True,
-                                              label_file=opt.label_file)[0]
+                                              label_file=opt.label_file,
+                                              split_part='train')[0]
         self.logger.msg_str(f'set memory dataloader with {len(memory_loader)} iterations...')
+
+        # [AML project] validation loader: held-out 5K with NOISY labels, test transform
+        self.val_loader = None
+        if opt.split_file is not None:
+            self.val_loader = self.build_dataloader(opt.dataset,
+                                                    test_transform,
+                                                    train=True,
+                                                    batch_size=opt.batch_size,
+                                                    sampler=True,
+                                                    memory=True,
+                                                    label_file=opt.label_file,
+                                                    split_part='val')[0]
+            self.logger.msg_str(f'set val dataloader with {len(self.val_loader)} iterations...')
 
         self.test_loader = test_loader
         self.memory_loader = memory_loader
@@ -376,9 +409,14 @@ class TrainTask(object):
         # if n_iter == 1:
         #     self.psedo_labeling(n_iter)
         #     self.test(n_iter)
+        import time
+        self.epochs_done = 0
+        self.epoch_times = []
         self.psedo_labeling(n_iter)
         while True:
             self.sampler.set_epoch(self.cur_epoch)
+            torch.cuda.synchronize()
+            epoch_start = time.time()
             for inputs in self.train_loader:
                 inputs, indices = convert_to_cuda(inputs)
                 self.adjust_learning_rate(n_iter)
@@ -387,8 +425,13 @@ class TrainTask(object):
                 self.progress_bar.update()
                 n_iter += 1
 
+            torch.cuda.synchronize()
+            epoch_time = time.time() - epoch_start
+            self.epoch_times.append(epoch_time)
+            self.epochs_done = self.cur_epoch
+            peak_mem_gb = torch.cuda.max_memory_allocated() / 1024 ** 3
             cur_epoch = self.cur_epoch
-            self.logger.msg([cur_epoch, ], n_iter)
+            self.logger.msg([cur_epoch, epoch_time, peak_mem_gb], n_iter)
 
             apply_kmeans = (self.cur_epoch % opt.reassign) == 0
             if (self.cur_epoch % opt.test_freq == 0) or (self.cur_epoch % opt.save_freq == 0) or apply_kmeans:
@@ -406,6 +449,10 @@ class TrainTask(object):
 
             if self.cur_epoch > opt.epochs:
                 break
+        self.on_train_end(n_iter)
+
+    def on_train_end(self, n_iter):
+        pass
 
     def set_model(opt):
         pass

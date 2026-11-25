@@ -176,7 +176,8 @@ class SimCLRWrapper(Wrapper):
 
         return q_w, w_logits, q1, q_logits1, q2, q_logits2, q_m, m_logits, mix_randind, mix_lam
 
-    def forward_contrastive_loss(self, q1, q2, indices):
+    def forward_contrastive_loss(self, q1, q2, indices, q_logits1=None, q_logits2=None):
+        # [AML project] q_logits1/q_logits2 are passed for 3.3 (negative weighting); baseline ignores them
         import torch.distributed as dist
         if dist.is_initialized():
             from utils.gather_layer import GatherLayer
@@ -189,7 +190,7 @@ class SimCLRWrapper(Wrapper):
         q_w, w_logits, q1, q_logits1, q2, q_logits2, q_mix, logits_mix, mix_randind, mix_lam = \
             self.inference(im_w, im_q, im_k)
 
-        contrastive_loss = self.forward_contrastive_loss(q1, q2, indices)
+        contrastive_loss = self.forward_contrastive_loss(q1, q2, indices, q_logits1, q_logits2)
 
         cls_loss1, cls_loss2, align_loss = self.forward_cls_loss(q_w,
                                                                  w_logits,

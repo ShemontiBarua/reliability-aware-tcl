@@ -7,6 +7,7 @@ import tqdm
 import numpy as np
 import torch.nn as nn
 import torch.distributed as dist
+import os.path as osp
 
 from models.basic_template import TrainTask
 from network import backbone_dict
@@ -58,6 +59,13 @@ class TCL(TrainTask):
         parser.add_argument('--mixup_alpha', type=float, default=1.0, help='cls_loss_weight')
 
         parser.add_argument('--arch', type=str, default='simclr', help='simclr')
+
+        # [AML project] method selector; defaults reproduce original TCL exactly
+        parser.add_argument('--method', type=str, default='baseline',
+                            choices=['baseline', 'temporal', 'dual_signal', 'weighted_negative'])
+        parser.add_argument('--beta', type=float, default=0.0, help='temporal smoothing factor (0 = baseline)')
+        parser.add_argument('--tau', type=float, default=0.9, help='confidence threshold for negative weighting')
+        parser.add_argument('--neg_r', type=float, default=1.0, help='negative-pair weight (1 = baseline)')
 
         return parser
 
@@ -151,27 +159,24 @@ class TCL(TrainTask):
 
         labels = self.gt_labels
         confidence, context_assignments, features, cluster_labels, = self.correct_labels(self.tcl, labels)
+        confidence = self.postprocess_confidence(confidence)
         self.tcl.module.confidences.copy_(confidence.float())
 
         self.evaluate(self.tcl, features, confidence, cluster_labels, labels, context_assignments, n_iter)
 
     def evaluate(self, model, features, confidence, cluster_labels, labels, context_assignments, n_iter):
+        """[AML project] per-epoch evaluation on the NOISY validation split only.
+        Clean labels are used for diagnostics (AUROC, train acc) only, never for selection.
+        The test set is evaluated once, in on_train_end(), from best.pth."""
         opt = self.opt
         clean_labels = torch.Tensor(
-            self.create_dataset(opt.data_folder, opt.dataset, train=True, transform=None)[0].targets).cuda().long()
+            self.create_dataset(opt.data_folder, opt.dataset, train=True, transform=None,
+                                split_file=opt.split_file, split_part='train' if opt.split_file else None
+                                )[0].targets).cuda().long()
 
         is_clean = clean_labels.cpu().numpy() == labels.cpu().numpy()
         self.hist(context_assignments, is_clean, labels, n_iter)
         train_acc = (torch.argmax(cluster_labels, dim=1) == clean_labels).float().mean()
-        test_features, test_cluster_labels, test_labels = self.extract_features(model, self.test_loader)
-        test_acc = (test_labels == torch.argmax(test_cluster_labels, dim=1)).float().mean()
-
-        from utils.knn_monitor import knn_predict
-        knn_labels = knn_predict(test_features, features, clean_labels,
-                                 classes=self.num_cluster, knn_k=200, knn_t=0.1)[:, 0]
-        self.logger.msg_str(torch.unique(torch.argmax(test_cluster_labels, dim=1), return_counts=True))
-
-        knn_acc = (test_labels == knn_labels).float().mean()
 
         estimated_noise_ratio = (confidence > 0.5).float().mean().item()
         if opt.scale1 is None:
@@ -182,8 +187,111 @@ class TCL(TrainTask):
         noise_accuracy = ((confidence > 0.5) == (clean_labels == labels)).float().mean()
         from sklearn.metrics import roc_auc_score
         context_noise_auc = roc_auc_score(is_clean, confidence.cpu().numpy())
-        self.logger.msg([estimated_noise_ratio, noise_accuracy,
-                         context_noise_auc, train_acc, test_acc, knn_acc], n_iter)
+
+        row = {'epoch': getattr(self, 'epochs_done', 0), 'n_iter': n_iter,
+               'estimated_clean_ratio': estimated_noise_ratio, 'noise_accuracy': noise_accuracy.item(),
+               'auroc': float(context_noise_auc), 'train_acc_clean': train_acc.item(),
+               'mean_w': confidence.mean().item()}
+
+        if self.val_loader is not None:
+            from utils.knn_monitor import knn_predict
+            val_features, val_cluster_labels, val_labels = self.extract_features(model, self.val_loader)
+            val_acc = (torch.argmax(val_cluster_labels, dim=1) == val_labels).float().mean().item()
+            val_knn = knn_predict(val_features, features, labels, classes=self.num_cluster,
+                                  knn_k=200, knn_t=0.1)[:, 0]
+            val_knn_acc = (val_knn == val_labels).float().mean().item()
+            row.update(val_acc_noisy=val_acc, val_knn_acc_noisy=val_knn_acc)
+            self.logger.msg([estimated_noise_ratio, noise_accuracy, context_noise_auc, train_acc,
+                             val_acc, val_knn_acc], n_iter)
+            self.maybe_save_best(val_acc)
+        else:
+            self.logger.msg([estimated_noise_ratio, noise_accuracy, context_noise_auc, train_acc], n_iter)
+
+        if getattr(self, 'epoch_times', None):
+            row['epoch_time_s'] = self.epoch_times[-1]
+        row['peak_mem_gb'] = torch.cuda.max_memory_allocated() / 1024 ** 3
+        row.update(self.extra_epoch_stats())
+        self.append_history(row)
+
+    def extra_epoch_stats(self):
+        """[AML project] hook: each modification can add its own diagnostics to history.jsonl."""
+        return {}
+
+    # ---------------- [AML project] bookkeeping ----------------
+    @property
+    def run_dir(self):
+        return self.logger.save_root if hasattr(self.logger, 'save_root') else \
+            osp.dirname(self.logger.models_save_dir)
+
+    def append_history(self, row):
+        from utils.ops import is_root_worker
+        if not is_root_worker():
+            return
+        import json
+        with open(osp.join(self.run_dir, 'history.jsonl'), 'a') as f:
+            f.write(json.dumps(row) + '\n')
+
+    def maybe_save_best(self, val_acc):
+        """Keep the epoch with best noisy-validation accuracy; ties keep the earlier epoch."""
+        epoch = getattr(self, 'epochs_done', 0)
+        if epoch == 0:  # evaluation before any training step
+            return
+        if val_acc > getattr(self, 'best_val_acc', -1.0):
+            self.best_val_acc = val_acc
+            self.best_epoch = epoch
+            from utils.ops import is_root_worker
+            if is_root_worker():
+                torch.save({'model': self.tcl.module.state_dict(), 'epoch': epoch, 'val_acc': val_acc},
+                           osp.join(self.run_dir, 'best.pth'))
+            if dist.is_initialized():
+                dist.barrier()
+
+    @torch.no_grad()
+    def on_train_end(self, n_iter):
+        """Evaluate the test set ONCE, from best.pth, and write results.json."""
+        import json
+        from utils.ops import is_root_worker
+        opt = self.opt
+        if dist.is_initialized():
+            dist.barrier()
+        best_path = osp.join(self.run_dir, 'best.pth')
+        if osp.exists(best_path):
+            ckpt = torch.load(best_path, map_location='cuda')
+            self.tcl.module.load_state_dict(ckpt['model'])
+        test_features, test_cluster_labels, test_labels = self.extract_features(self.tcl, self.test_loader)
+        test_acc = (torch.argmax(test_cluster_labels, dim=1) == test_labels).float().mean().item()
+        # feature k-NN diagnostic (clean train labels, diagnostic only, as in original TCL)
+        from utils.knn_monitor import knn_predict
+        train_features, _, _ = self.extract_features(self.tcl, self.memory_loader)
+        clean_train = torch.Tensor(
+            self.create_dataset(opt.data_folder, opt.dataset, train=True, transform=None,
+                                split_file=opt.split_file, split_part='train' if opt.split_file else None
+                                )[0].targets).cuda().long()
+        knn = knn_predict(test_features, train_features, clean_train, classes=self.num_cluster,
+                          knn_k=200, knn_t=0.1)[:, 0]
+        test_knn_acc = (knn == test_labels).float().mean().item()
+        noisy = self.gt_labels.cpu().numpy()
+        results = {
+            'run_name': opt.run_name, 'method': opt.method, 'dataset': opt.dataset,
+            'label_file': opt.label_file, 'split_file': opt.split_file, 'seed': opt.seed,
+            'beta': opt.beta, 'tau': opt.tau, 'neg_r': opt.neg_r,
+            'epochs': opt.epochs, 'warmup_epochs': opt.warmup_epochs,
+            'batch_size_per_gpu': opt.batch_size,
+            'world_size': dist.get_world_size() if dist.is_initialized() else 1,
+            'lr_effective': opt.learning_rate,
+            'actual_noise_rate_train': float((noisy != clean_train.cpu().numpy()).mean()),
+            'best_epoch': getattr(self, 'best_epoch', None),
+            'best_val_acc_noisy': getattr(self, 'best_val_acc', None),
+            'test_acc': test_acc, 'test_knn_acc': test_knn_acc,
+            'mean_epoch_time_s': float(np.mean(self.epoch_times)) if self.epoch_times else None,
+            'gpu_hours': float(np.sum(self.epoch_times)) / 3600 *
+                         (dist.get_world_size() if dist.is_initialized() else 1),
+            'peak_mem_gb': torch.cuda.max_memory_allocated() / 1024 ** 3,
+        }
+        self.logger.msg_str(f'FINAL (best epoch {results["best_epoch"]}): test_acc={test_acc:.4f}')
+        if is_root_worker():
+            with open(osp.join(self.run_dir, 'results.json'), 'w') as f:
+                json.dump(results, f, indent=2)
 
     def correct_labels(self, model, labels):
         opt = self.opt
@@ -196,7 +304,15 @@ class TCL(TrainTask):
 
         return confidence, context_assignments, features, cluster_labels
 
+    def postprocess_confidence(self, confidence):
+        """[AML project] hook for 3.1 temporal smoothing. Baseline: identity."""
+        return confidence
+
     def noise_detect(self, cluster_labels, labels, features):
+        """[AML project] hook for 3.2 two-signal detector. Baseline: original TCL detector."""
+        return self.noise_detect_original(cluster_labels, labels, features)
+
+    def noise_detect_original(self, cluster_labels, labels, features):
         opt = self.opt
 
         centers = F.normalize(cluster_labels.T.mm(features), dim=1)

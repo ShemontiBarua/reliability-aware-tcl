@@ -20,7 +20,7 @@ from torchvision.utils import save_image
 import torch.distributed as dist
 import math
 import inspect
-from torch._six import string_classes
+string_classes = str  # [AML project] torch._six was removed in torch 2.x
 import collections.abc as container_abcs
 import warnings
 from utils.ops import load_network
