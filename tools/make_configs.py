@@ -26,10 +26,11 @@ METHOD_DEFAULTS = {  # frozen per-method hyperparameters (update after validatio
     'baseline': {},
     'temporal': {'beta': 0.8},
     'dual_signal': {},
+    'dual_signal_v2': {},   # variant chosen with --dual_variant
     'weighted_negative': {'tau': 0.9, 'neg_r': 0.5},
 }
 RUN_PREFIX = {'baseline': 'baseline', 'temporal': 'temporal',
-              'dual_signal': 'dualsignal', 'weighted_negative': 'weightedneg'}
+              'dual_signal': 'dualsignal', 'dual_signal_v2': 'dualv2', 'weighted_negative': 'weightedneg'}
 
 
 def main():
@@ -44,6 +45,8 @@ def main():
     ap.add_argument('--data_folder', default=os.path.join(PROJECT, 'data'))
     ap.add_argument('--output_root', default=os.path.join(PROJECT, 'runs'))
     ap.add_argument('--out', default=os.path.join(ROOT, 'configs_generated'))
+    ap.add_argument('--dual_variant', default=None,
+                    help='for method dual_signal_v2: rank_avg | diag_gmm | agree | warm_init')
     ap.add_argument('--suffix', default='', help='appended to run names, e.g. _smoke')
     ap.add_argument('--extra', nargs='*', default=[], help='key=value overrides (yaml-parsed)')
     a = ap.parse_args()
@@ -56,7 +59,11 @@ def main():
                 with open(os.path.join(ROOT, 'models/tcl/configs', base)) as f:
                     cfg = yaml.safe_load(f)
                 label_name = stem.format(seed=seed)
-                run = f'{RUN_PREFIX[method]}_{setting}_seed{seed}{a.suffix}'
+                prefix = RUN_PREFIX[method]
+                if method == 'dual_signal_v2':
+                    assert a.dual_variant, '--dual_variant is required for dual_signal_v2'
+                    prefix = f'dualv2-{a.dual_variant.replace("_", "")}'
+                run = f'{prefix}_{setting}_seed{seed}{a.suffix}'
                 cfg.update({
                     'dataset': ds,
                     'data_folder': a.data_folder,
@@ -73,6 +80,8 @@ def main():
                     'method': method,
                 })
                 cfg.update(METHOD_DEFAULTS[method])
+                if method == 'dual_signal_v2':
+                    cfg['dual_variant'] = a.dual_variant
                 for kv in a.extra:
                     k, v = kv.split('=', 1)
                     cfg[k] = yaml.safe_load(v)

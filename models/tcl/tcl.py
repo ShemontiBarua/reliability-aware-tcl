@@ -81,12 +81,15 @@ class TCL(TrainTask):
 
         # [AML project] method selector; defaults reproduce original TCL exactly
         parser.add_argument('--method', type=str, default='baseline',
-                            choices=['baseline', 'temporal', 'dual_signal', 'weighted_negative'])
+                            choices=['baseline', 'temporal', 'dual_signal', 'dual_signal_v2', 'weighted_negative'])
         parser.add_argument('--beta', type=float, default=0.0, help='temporal smoothing factor (0 = baseline)')
         parser.add_argument('--tau', type=float, default=0.9, help='confidence threshold for negative weighting')
         parser.add_argument('--neg_r', type=float, default=1.0, help='negative-pair weight (1 = baseline)')
         parser.add_argument('--dual_disable', action='store_true',
                             help='3.2 switched off: method dual_signal but original detector output is used')
+        parser.add_argument('--dual_variant', type=str, default=None,
+                            choices=['rank_avg', 'diag_gmm', 'agree', 'warm_init'],
+                            help='3.2 v2 (method dual_signal_v2): how the two signals are combined')
         parser.add_argument('--deterministic', action='store_true',
                             help='bit-reproducible GPU algorithms (equivalence checks only; slower)')
         parser.add_argument('--debug_trace', action='store_true',
@@ -354,7 +357,7 @@ class TCL(TrainTask):
         results = {
             'run_name': opt.run_name, 'method': opt.method, 'dataset': opt.dataset,
             'label_file': opt.label_file, 'split_file': opt.split_file, 'seed': opt.seed,
-            'beta': opt.beta, 'tau': opt.tau, 'neg_r': opt.neg_r,
+            'beta': opt.beta, 'tau': opt.tau, 'neg_r': opt.neg_r, 'dual_variant': getattr(opt, 'dual_variant', None),
             'epochs': opt.epochs, 'warmup_epochs': opt.warmup_epochs,
             'batch_size_per_gpu': opt.batch_size,
             'world_size': dist.get_world_size() if dist.is_initialized() else 1,
@@ -397,16 +400,24 @@ class TCL(TrainTask):
         """[AML project] hook for 3.2 two-signal detector. Baseline: original TCL detector.
         The original 1-D detector always runs; its output is the fallback for 3.2."""
         confidence, context_assignments, centers = self.noise_detect_original(cluster_labels, labels, features)
-        if self.opt.method != 'dual_signal' or self.opt.dual_disable:
+        if self.opt.method not in ('dual_signal', 'dual_signal_v2') or self.opt.dual_disable:
             return confidence, context_assignments, centers
-        from .dual_signal_noise_detector import dual_signal_detect
         # signal (a): exactly the score the original detector uses
         s1 = - context_assignments[torch.arange(labels.size(0)), labels]
         s1 = s1.cpu().numpy()
         s1 = (s1 - s1.min()) / (s1.max() - s1.min())
         w1d = confidence.cpu().numpy()
-        w, stats, s2 = dual_signal_detect(s1, cluster_labels.detach().cpu().numpy(), labels.cpu().numpy(),
-                                          self.num_cluster, bool(self.opt.sep_gmm), w1d)
+        if self.opt.method == 'dual_signal':
+            from .dual_signal_noise_detector import dual_signal_detect
+            w, stats, s2 = dual_signal_detect(s1, cluster_labels.detach().cpu().numpy(), labels.cpu().numpy(),
+                                              self.num_cluster, bool(self.opt.sep_gmm), w1d)
+        else:   # 3.2 v2: alternative ways to combine the same two signals
+            from .dual_signal_v2 import dual_signal_v2_detect
+            if not self.opt.dual_variant:
+                raise ValueError('method dual_signal_v2 needs dual_variant in the config')
+            w, stats, s2 = dual_signal_v2_detect(self.opt.dual_variant, s1, cluster_labels.detach().cpu().numpy(),
+                                                 labels.cpu().numpy(), self.num_cluster,
+                                                 bool(self.opt.sep_gmm), w1d)
         self.dual_total_fallbacks = getattr(self, 'dual_total_fallbacks', 0) + stats['dual_num_fallbacks']
         stats['dual_total_fallbacks'] = self.dual_total_fallbacks
         self._dual = {'stats': stats, 's1': s1, 's2': s2, 'w1d': w1d, 'w2d': w}

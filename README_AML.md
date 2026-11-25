@@ -62,6 +62,19 @@ one per GPU. `tools/launch.sh` uses `--nproc_per_node 1`; generated configs keep
 - Short-test observation (3 epochs, C10 sym90): 2-D AUROC 0.52 vs 1-D 0.67 — the GMM split off a pile
   of samples with s2 ≈ 1 instead of clean vs noisy. To be re-checked after a real warm-up (Step 7).
 
+### 3.2 v2 — variants of the two-signal detector — `models/tcl/dual_signal_v2.py`
+The original 3.2 (`method: dual_signal`) is unchanged and stays the main method. v2 is a separate,
+documented attempt to fix its failure (on C10 sym90 the 2-D GMM split off the tight pile of noisy
+samples instead of clean vs. noisy; AUROC 0.77 vs 0.95 for the 1-D detector).
+- Config: `method: dual_signal_v2`, `dual_variant: rank_avg | diag_gmm | agree | warm_init`.
+  - `rank_avg`: average of the two signals' ranks (0–1), then TCL's 1-D GMM.
+  - `diag_gmm`: the original 2-D GMM with diagonal covariance.
+  - `agree`: TCL's 1-D GMM on each signal separately, w = w1 · w2.
+  - `warm_init`: full 2-D GMM, means initialised from the 1-D detector's clean/noisy split.
+- Per class with `sep_gmm`, same fallback rule and counters as 3.2. Same diagnostics/snapshots.
+- Unit tests: `python tools/test_dual_signal_v2.py [dual_snapshots_dir]`.
+- Variant chosen on noisy validation accuracy at C10 sym50 seed 0 only (`runs/tuning_dual_v2/`).
+
 ### 3.3 Confidence-based negative-pair weighting — `models/tcl/weighted_contrastive_loss.py`
 - Config: `method: weighted_negative`, `tau`, `neg_r`. A negative pair whose two images are both
   predicted with confidence > `tau` as the same class gets weight `neg_r` in the InfoNCE denominator
