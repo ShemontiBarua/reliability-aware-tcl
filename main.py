@@ -49,6 +49,12 @@ if __name__ == '__main__':
     seed = opt.seed
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = True
+    if getattr(opt, 'deterministic', False):
+        # [AML project] bit-reproducible mode, used ONLY for equivalence checks (slower)
+        import os
+        os.environ['CUBLAS_WORKSPACE_CONFIG'] = ':4096:8'  # read by cuBLAS at its first call (later)
+        torch.backends.cudnn.benchmark = False
+        torch.use_deterministic_algorithms(True, warn_only=True)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
     np.random.seed(seed)

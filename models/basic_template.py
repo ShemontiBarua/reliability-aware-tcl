@@ -410,7 +410,7 @@ class TrainTask(object):
         #     self.psedo_labeling(n_iter)
         #     self.test(n_iter)
         import time
-        self.epochs_done = 0
+        self.epochs_done = opt.resume_epoch  # [AML project] correct counter after resume
         self.epoch_times = []
         self.psedo_labeling(n_iter)
         while True:

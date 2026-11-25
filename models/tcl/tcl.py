@@ -42,6 +42,13 @@ class TCL(TrainTask):
         self.tcl = tcl
         self.optimizer = optimizer
 
+        # [AML project] 3.1 temporal smoothing state
+        self.temporal = None
+        if opt.method == 'temporal':
+            from .temporal_confidence import TemporalConfidenceSmoother
+            self.temporal = TemporalConfidenceSmoother(self.num_samples, opt.beta).cuda()
+            self.logger.append(self.temporal, name='temporal')
+
     @staticmethod
     def build_options():
         parser = argparse.ArgumentParser('Private arguments for training of different methods')
@@ -66,6 +73,10 @@ class TCL(TrainTask):
         parser.add_argument('--beta', type=float, default=0.0, help='temporal smoothing factor (0 = baseline)')
         parser.add_argument('--tau', type=float, default=0.9, help='confidence threshold for negative weighting')
         parser.add_argument('--neg_r', type=float, default=1.0, help='negative-pair weight (1 = baseline)')
+        parser.add_argument('--deterministic', action='store_true',
+                            help='bit-reproducible GPU algorithms (equivalence checks only; slower)')
+        parser.add_argument('--debug_trace', action='store_true',
+                            help='write full-precision losses and w_i per refresh (equivalence checks only)')
 
         return parser
 
@@ -93,6 +104,12 @@ class TCL(TrainTask):
         loss.backward()
         self.optimizer.step()
         self.logger.msg([contrastive_loss, cls_loss1, cls_loss2, ent_loss, ne_loss, align_loss], n_iter)
+        if opt.debug_trace:
+            from utils.ops import is_root_worker
+            if is_root_worker():
+                vals = [contrastive_loss, cls_loss1, cls_loss2, ent_loss, ne_loss, align_loss, loss]
+                with open(osp.join(self.run_dir, 'loss_trace.txt'), 'a') as f:
+                    f.write(f'{n_iter} ' + ' '.join(repr(float(v)) for v in vals) + '\n')
 
     def extract_features(self, model, loader):
         opt = self.opt
@@ -161,6 +178,13 @@ class TCL(TrainTask):
         confidence, context_assignments, features, cluster_labels, = self.correct_labels(self.tcl, labels)
         confidence = self.postprocess_confidence(confidence)
         self.tcl.module.confidences.copy_(confidence.float())
+        if opt.debug_trace:
+            from utils.ops import is_root_worker
+            if is_root_worker():
+                import os
+                os.makedirs(osp.join(self.run_dir, 'w_trace'), exist_ok=True)
+                np.save(osp.join(self.run_dir, 'w_trace', f'w_after_epoch{getattr(self, "epochs_done", 0):03d}.npy'),
+                        self.tcl.module.confidences.cpu().numpy())
 
         self.evaluate(self.tcl, features, confidence, cluster_labels, labels, context_assignments, n_iter)
 
@@ -210,12 +234,28 @@ class TCL(TrainTask):
         if getattr(self, 'epoch_times', None):
             row['epoch_time_s'] = self.epoch_times[-1]
         row['peak_mem_gb'] = torch.cuda.max_memory_allocated() / 1024 ** 3
-        row.update(self.extra_epoch_stats())
+        row.update(self.extra_epoch_stats(is_clean, confidence))
         self.append_history(row)
 
-    def extra_epoch_stats(self):
+    def extra_epoch_stats(self, is_clean, confidence):
         """[AML project] hook: each modification can add its own diagnostics to history.jsonl."""
-        return {}
+        stats = {}
+        if self.temporal is not None:
+            from sklearn.metrics import roc_auc_score
+            stats.update(self.temporal.last_stats)
+            raw = self._raw_confidence.cpu().numpy()
+            stats['auroc_raw'] = float(roc_auc_score(is_clean, raw))   # auroc (logged) uses smoothed w_i
+            epoch = getattr(self, 'epochs_done', 0)
+            if stats.get('temporal_active') and (epoch % 10 == 0 or epoch == self.opt.epochs or
+                                                 stats.get('temporal_num_updates') == 1):
+                from utils.ops import is_root_worker
+                if is_root_worker():
+                    import os
+                    d = osp.join(self.run_dir, 'temporal_snapshots')
+                    os.makedirs(d, exist_ok=True)
+                    np.savez_compressed(osp.join(d, f'epoch{epoch:03d}.npz'), raw=raw,
+                                        smoothed=confidence.cpu().numpy(), is_clean=is_clean)
+        return stats
 
     # ---------------- [AML project] bookkeeping ----------------
     @property
@@ -306,7 +346,12 @@ class TCL(TrainTask):
 
     def postprocess_confidence(self, confidence):
         """[AML project] hook for 3.1 temporal smoothing. Baseline: identity."""
-        return confidence
+        if self.temporal is None:
+            return confidence
+        from .temporal_confidence import smoothing_active
+        self._raw_confidence = confidence.detach().clone()
+        active = smoothing_active(getattr(self, 'epochs_done', 0), self.opt.warmup_epochs)
+        return self.temporal(confidence, active)
 
     def noise_detect(self, cluster_labels, labels, features):
         """[AML project] hook for 3.2 two-signal detector. Baseline: original TCL detector."""

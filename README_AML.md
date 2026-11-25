@@ -36,6 +36,24 @@ Environment: conda env `tcl_env` (Python 3.10, torch 2.1.2 + CUDA 11.8). Run wit
 one per GPU. `tools/launch.sh` uses `--nproc_per_node 1`; generated configs keep `batch_size: 256`,
 `learning_rate: 0.03`, `num_devices: -1`. Do not change this for any run.
 
+## Modifications
+### 3.1 Temporal confidence smoothing — `models/tcl/temporal_confidence.py`
+- Config: `method: temporal`, `beta: <0..1)`. `w_i(t) = beta * w_i(t-1) + (1 - beta) * w_i_raw(t)`.
+- Starts at the first refresh whose w_i is used for correction (after epoch `warmup_epochs - 1`);
+  that first value is raw. One update per refresh (= per epoch). History is a checkpointed buffer.
+- The smoothed w_i is used everywhere TCL uses w_i (targets, and `scale1`/`scale2`).
+- Logged per epoch: `auroc` (smoothed w_i), `auroc_raw`, `temporal_mean_abs_smoothed_minus_raw`,
+  `temporal_mean_abs_change_used`. Raw vs smoothed snapshots: `temporal_snapshots/epochNNN.npz`.
+- Verified: `beta: 0` is bit-identical to the baseline (losses at every iteration and w_i at every
+  refresh) in deterministic mode.
+
+## Checking a modification against the baseline
+Normal GPU training is **not** bit-reproducible (cuDNN benchmark mode): two identical baseline runs
+already differ from iteration 2. For equivalence checks only, add `deterministic: true` and
+`debug_trace: true` to both configs (≈10% slower), then run
+`python tools/compare_runs.py <run_dir_A> <run_dir_B>`. Real experiments run without these flags;
+run-to-run GPU noise is part of the seed variance.
+
 ## Important code facts
 - `main.py` ignores command-line flags: every setting lives in the `.yml` file.
 - `batch_size` is **per GPU**, and the learning rate is scaled by `total_batch / 256`.
