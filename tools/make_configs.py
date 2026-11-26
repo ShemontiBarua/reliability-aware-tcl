@@ -24,11 +24,11 @@ SETTINGS = {  # name -> (dataset, base config, label file stem)
 }
 METHOD_DEFAULTS = {  # frozen per-method hyperparameters (update after validation tuning)
     'baseline': {},
-    'temporal': {'beta': 0.8},
+    'temporal': {'beta': 0.5},                      # frozen 2026-11-26 (C10 sym90 val)
     'dual_signal': {},
-    'dual_signal_v2': {},   # variant chosen with --dual_variant
+    'dual_signal_v2': {},   # variant chosen with --dual_variant (frozen: agree, C10 sym50 val)
     'dual_signal_v3': {},   # variant chosen with --dual_v3_variant
-    'weighted_negative': {'tau': 0.9, 'neg_r': 0.5},
+    'weighted_negative': {'tau': 0.8, 'neg_r': 0.5},  # frozen 2026-11-26 (C10 sym90 val)
 }
 RUN_PREFIX = {'baseline': 'baseline', 'temporal': 'temporal',
               'dual_signal': 'dualsignal', 'dual_signal_v2': 'dualv2', 'dual_signal_v3': 'dualv3', 'weighted_negative': 'weightedneg'}
