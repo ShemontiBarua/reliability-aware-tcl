@@ -75,6 +75,18 @@ samples instead of clean vs. noisy; AUROC 0.77 vs 0.95 for the 1-D detector).
 - Unit tests: `python tools/test_dual_signal_v2.py [dual_snapshots_dir]`.
 - Variant chosen on noisy validation accuracy at C10 sym50 seed 0 only (`runs/tuning_dual_v2/`).
 
+### 3.2 v3 — history-based second signal (AUM) — `models/tcl/dual_signal_v3.py`
+- Diagnostic option `aum_log: true` (any method): per-epoch margin logit(given) − max logit(other) from
+  the per-epoch pass over all training images (memory loader, test transform, no gradient); AUM = its
+  running mean from epoch 1 on. Logs corr(−AUM, signal 1/2), AUROC of AUM; snapshots `aum_snapshots/`.
+  Note: Pleiss et al. average margins of the augmented training passes; we use the clean per-epoch pass.
+- `method: dual_signal_v3`, `dual_v3_variant: agree | gmm2d`: signal 2' = min-max(−AUM) replaces the
+  classifier-mismatch signal; `agree` = w1 · w_aum (two 1-D TCL GMMs), `gmm2d` = full 2-D GMM.
+  Original detector until the first correction refresh (AUM needs history). Same per-class mode, fallback rule
+  and counting as 3.2. Tests: `python tools/test_dual_signal_v3.py`.
+- Gate (fixed before results): |corr(AUM, signal 1)| at C10 sym50 (mean over epochs 20/50/100) > 0.85 → no v3.
+  Decision rule: v3 enters the grid only if its sym50 val beats both baseline and v2-agree by > 0.7 points.
+
 ### 3.3 Confidence-based negative-pair weighting — `models/tcl/weighted_contrastive_loss.py`
 - Config: `method: weighted_negative`, `tau`, `neg_r`. A negative pair whose two images are both
   predicted with confidence > `tau` as the same class gets weight `neg_r` in the InfoNCE denominator

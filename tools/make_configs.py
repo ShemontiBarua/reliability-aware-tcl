@@ -27,10 +27,11 @@ METHOD_DEFAULTS = {  # frozen per-method hyperparameters (update after validatio
     'temporal': {'beta': 0.8},
     'dual_signal': {},
     'dual_signal_v2': {},   # variant chosen with --dual_variant
+    'dual_signal_v3': {},   # variant chosen with --dual_v3_variant
     'weighted_negative': {'tau': 0.9, 'neg_r': 0.5},
 }
 RUN_PREFIX = {'baseline': 'baseline', 'temporal': 'temporal',
-              'dual_signal': 'dualsignal', 'dual_signal_v2': 'dualv2', 'weighted_negative': 'weightedneg'}
+              'dual_signal': 'dualsignal', 'dual_signal_v2': 'dualv2', 'dual_signal_v3': 'dualv3', 'weighted_negative': 'weightedneg'}
 
 
 def main():
@@ -47,6 +48,7 @@ def main():
     ap.add_argument('--out', default=os.path.join(ROOT, 'configs_generated'))
     ap.add_argument('--dual_variant', default=None,
                     help='for method dual_signal_v2: rank_avg | diag_gmm | agree | warm_init')
+    ap.add_argument('--dual_v3_variant', default=None, help='for method dual_signal_v3: agree | gmm2d')
     ap.add_argument('--suffix', default='', help='appended to run names, e.g. _smoke')
     ap.add_argument('--extra', nargs='*', default=[], help='key=value overrides (yaml-parsed)')
     a = ap.parse_args()
@@ -63,6 +65,9 @@ def main():
                 if method == 'dual_signal_v2':
                     assert a.dual_variant, '--dual_variant is required for dual_signal_v2'
                     prefix = f'dualv2-{a.dual_variant.replace("_", "")}'
+                if method == 'dual_signal_v3':
+                    assert a.dual_v3_variant, '--dual_v3_variant is required for dual_signal_v3'
+                    prefix = f'dualv3-{a.dual_v3_variant}'
                 run = f'{prefix}_{setting}_seed{seed}{a.suffix}'
                 cfg.update({
                     'dataset': ds,
@@ -82,6 +87,8 @@ def main():
                 cfg.update(METHOD_DEFAULTS[method])
                 if method == 'dual_signal_v2':
                     cfg['dual_variant'] = a.dual_variant
+                if method == 'dual_signal_v3':
+                    cfg['dual_v3_variant'] = a.dual_v3_variant
                 for kv in a.extra:
                     k, v = kv.split('=', 1)
                     cfg[k] = yaml.safe_load(v)

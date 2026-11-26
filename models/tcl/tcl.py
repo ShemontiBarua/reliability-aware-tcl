@@ -81,7 +81,8 @@ class TCL(TrainTask):
 
         # [AML project] method selector; defaults reproduce original TCL exactly
         parser.add_argument('--method', type=str, default='baseline',
-                            choices=['baseline', 'temporal', 'dual_signal', 'dual_signal_v2', 'weighted_negative'])
+                            choices=['baseline', 'temporal', 'dual_signal', 'dual_signal_v2', 'dual_signal_v3',
+                                     'weighted_negative'])
         parser.add_argument('--beta', type=float, default=0.0, help='temporal smoothing factor (0 = baseline)')
         parser.add_argument('--tau', type=float, default=0.9, help='confidence threshold for negative weighting')
         parser.add_argument('--neg_r', type=float, default=1.0, help='negative-pair weight (1 = baseline)')
@@ -90,6 +91,10 @@ class TCL(TrainTask):
         parser.add_argument('--dual_variant', type=str, default=None,
                             choices=['rank_avg', 'diag_gmm', 'agree', 'warm_init'],
                             help='3.2 v2 (method dual_signal_v2): how the two signals are combined')
+        parser.add_argument('--dual_v3_variant', type=str, default=None, choices=['agree', 'gmm2d'],
+                            help='3.2 v3 (method dual_signal_v3): signal 1 + AUM, agreement rule or 2-D GMM')
+        parser.add_argument('--aum_log', action='store_true',
+                            help='diagnostic: log per-image margin / AUM (Pleiss et al. 2020); no effect on training')
         parser.add_argument('--deterministic', action='store_true',
                             help='bit-reproducible GPU algorithms (equivalence checks only; slower)')
         parser.add_argument('--debug_trace', action='store_true',
@@ -146,11 +151,16 @@ class TCL(TrainTask):
         local_features = []
         local_labels = []
         local_cluster_labels = []
+        want_logits = getattr(self, '_want_logits', False)   # [AML project] AUM logging only
+        local_logits = []
         for inputs in tqdm.tqdm(loader, disable=not self.verbose):
             images, labels = convert_to_cuda(inputs)
             local_labels.append(labels)
             x = encoder(images)
-            local_cluster_labels.append(F.softmax(classifier(x), dim=1))
+            logits = classifier(x)
+            if want_logits:
+                local_logits.append(logits.detach())
+            local_cluster_labels.append(F.softmax(logits, dim=1))
             local_features.append(F.normalize(projector(x), dim=1))
         local_features = torch.cat(local_features, dim=0)
         local_labels = torch.cat(local_labels, dim=0)
@@ -161,6 +171,10 @@ class TCL(TrainTask):
         features.index_add_(0, indices, local_features)
         all_labels.index_add_(0, indices, local_labels.float())
         cluster_labels.index_add_(0, indices, local_cluster_labels.float())
+        if want_logits:
+            all_logits = torch.zeros(len(loader.dataset), self.num_cluster).cuda()
+            all_logits.index_add_(0, indices, torch.cat(local_logits, dim=0).float())
+            self._last_logits = all_logits
 
         if dist.is_initialized():
             dist.all_reduce(features, op=dist.ReduceOp.SUM)
@@ -170,6 +184,9 @@ class TCL(TrainTask):
             mask = torch.norm(features, dim=1) > 1.5
             all_labels[mask] = all_labels[mask] / dist.get_world_size()
             cluster_labels[mask] = cluster_labels[mask] / dist.get_world_size()
+            if want_logits:   # [AML project] same reduction as cluster_labels (padded duplicates averaged)
+                dist.all_reduce(self._last_logits, op=dist.ReduceOp.SUM)
+                self._last_logits[mask] = self._last_logits[mask] / dist.get_world_size()
             features = F.normalize(features, dim=1)
         labels = all_labels.long()
         return features, cluster_labels, labels
@@ -283,6 +300,30 @@ class TCL(TrainTask):
                     np.savez_compressed(osp.join(sd, f'epoch{epoch:03d}.npz'), s1=d['s1'], s2=d['s2'],
                                         w1d=d['w1d'], w2d=d['w2d'], is_clean=is_clean,
                                         labels=self.gt_labels.cpu().numpy())
+        if getattr(self, '_aum', None) is not None:
+            from sklearn.metrics import roc_auc_score
+            from scipy.stats import spearmanr
+            a = self._aum
+            neg_aum = -a['aum']
+            stats['aum_count'] = a['aum_count']
+            stats['aum_auroc'] = float(roc_auc_score(is_clean, a['aum']))          # high AUM = clean
+            stats['margin_auroc'] = float(roc_auc_score(is_clean, a['margin']))
+            stats['aum_corr_s1'] = float(np.corrcoef(neg_aum, a['s1'])[0, 1])
+            stats['aum_corr_s2'] = float(np.corrcoef(neg_aum, a['s2'])[0, 1])
+            stats['aum_spearman_s1'] = float(spearmanr(neg_aum, a['s1'])[0])
+            stats['aum_spearman_s2'] = float(spearmanr(neg_aum, a['s2'])[0])
+            stats['s1_auroc'] = float(roc_auc_score(is_clean, -a['s1']))
+            stats['s2_auroc'] = float(roc_auc_score(is_clean, -a['s2']))
+            stats['corr_s1_s2'] = float(np.corrcoef(a['s1'], a['s2'])[0, 1])
+            epoch = getattr(self, 'epochs_done', 0)
+            if epoch in (20, 50, 100) or epoch == self.opt.epochs or epoch % 10 == 0:
+                from utils.ops import is_root_worker
+                if is_root_worker():
+                    import os
+                    sd = osp.join(self.run_dir, 'aum_snapshots')
+                    os.makedirs(sd, exist_ok=True)
+                    np.savez_compressed(osp.join(sd, f'epoch{epoch:03d}.npz'), is_clean=is_clean,
+                                        labels=self.gt_labels.cpu().numpy(), **a)
         if self.temporal is not None:
             from sklearn.metrics import roc_auc_score
             stats.update(self.temporal.last_stats)
@@ -358,6 +399,7 @@ class TCL(TrainTask):
             'run_name': opt.run_name, 'method': opt.method, 'dataset': opt.dataset,
             'label_file': opt.label_file, 'split_file': opt.split_file, 'seed': opt.seed,
             'beta': opt.beta, 'tau': opt.tau, 'neg_r': opt.neg_r, 'dual_variant': getattr(opt, 'dual_variant', None),
+            'dual_v3_variant': getattr(opt, 'dual_v3_variant', None),
             'epochs': opt.epochs, 'warmup_epochs': opt.warmup_epochs,
             'batch_size_per_gpu': opt.batch_size,
             'world_size': dist.get_world_size() if dist.is_initialized() else 1,
@@ -379,7 +421,9 @@ class TCL(TrainTask):
     def correct_labels(self, model, labels):
         opt = self.opt
 
+        self._want_logits = self.aum_enabled()
         features, cluster_labels, _ = self.extract_features(model, self.memory_loader)
+        self._want_logits = False
         confidence, context_assignments, centers = self.noise_detect(cluster_labels, labels, features)
 
         model.module.prototypes.copy_(centers)
@@ -400,8 +444,14 @@ class TCL(TrainTask):
         """[AML project] hook for 3.2 two-signal detector. Baseline: original TCL detector.
         The original 1-D detector always runs; its output is the fallback for 3.2."""
         confidence, context_assignments, centers = self.noise_detect_original(cluster_labels, labels, features)
-        if self.opt.method not in ('dual_signal', 'dual_signal_v2') or self.opt.dual_disable:
+        if self.aum_enabled():
+            self.update_aum(labels, cluster_labels, context_assignments, confidence)
+        if self.opt.method not in ('dual_signal', 'dual_signal_v2', 'dual_signal_v3') or self.opt.dual_disable:
             return confidence, context_assignments, centers
+        if self.opt.method == 'dual_signal_v3':
+            from .dual_signal_v3 import v3_active
+            if not v3_active(getattr(self, 'epochs_done', 0), self.opt.warmup_epochs):
+                return confidence, context_assignments, centers   # AUM needs history: original detector
         # signal (a): exactly the score the original detector uses
         s1 = - context_assignments[torch.arange(labels.size(0)), labels]
         s1 = s1.cpu().numpy()
@@ -411,6 +461,13 @@ class TCL(TrainTask):
             from .dual_signal_noise_detector import dual_signal_detect
             w, stats, s2 = dual_signal_detect(s1, cluster_labels.detach().cpu().numpy(), labels.cpu().numpy(),
                                               self.num_cluster, bool(self.opt.sep_gmm), w1d)
+        elif self.opt.method == 'dual_signal_v3':   # signal 2 = AUM (history-based)
+            from .dual_signal_v3 import dual_signal_v3_detect
+            if not self.opt.dual_v3_variant:
+                raise ValueError('method dual_signal_v3 needs dual_v3_variant in the config')
+            w, stats, s2 = dual_signal_v3_detect(self.opt.dual_v3_variant, s1, self._aum['aum'],
+                                                 labels.cpu().numpy(), self.num_cluster,
+                                                 bool(self.opt.sep_gmm), w1d)
         else:   # 3.2 v2: alternative ways to combine the same two signals
             from .dual_signal_v2 import dual_signal_v2_detect
             if not self.opt.dual_variant:
@@ -422,6 +479,39 @@ class TCL(TrainTask):
         stats['dual_total_fallbacks'] = self.dual_total_fallbacks
         self._dual = {'stats': stats, 's1': s1, 's2': s2, 'w1d': w1d, 'w2d': w}
         return torch.from_numpy(w).float().cuda(), context_assignments, centers
+
+    # ---------------- [AML project] AUM (area under the margin) tracking ----------------
+    def aum_enabled(self):
+        return bool(getattr(self.opt, 'aum_log', False)) or self.opt.method == 'dual_signal_v3'
+
+    def update_aum(self, labels, cluster_labels, context_assignments, confidence):
+        """margin_i = logit(given label) - max logit(other classes), from the per-epoch pass over all
+        training images (memory_loader, test transform, eval mode, no gradient). AUM_i = running mean of
+        margin_i over the refreshes after epochs 1, 2, ... (the refresh before any training is skipped).
+        Diagnostic unless method == dual_signal_v3. Not checkpointed (a resumed run restarts the mean)."""
+        logits = self._last_logits
+        n = labels.size(0)
+        ar = torch.arange(n, device=logits.device)
+        given = logits[ar, labels]
+        other = logits.clone()
+        other[ar, labels] = -float('inf')
+        margin = (given - other.max(dim=1).values).double()
+        st = getattr(self, 'aum_state', None)
+        if st is None:
+            st = self.aum_state = {'sum': torch.zeros(n, dtype=torch.float64, device=logits.device), 'count': 0}
+        epoch = getattr(self, 'epochs_done', 0)
+        if epoch >= 1:
+            st['sum'] += margin
+            st['count'] += 1
+        aum = (st['sum'] / st['count']) if st['count'] > 0 else margin
+        s1 = - context_assignments[torch.arange(n), labels]
+        s1 = s1.cpu().numpy()
+        s1 = (s1 - s1.min()) / (s1.max() - s1.min())
+        p = cluster_labels[torch.arange(n), labels].double().cpu().numpy()
+        s2 = 1.0 - p
+        s2 = (s2 - s2.min()) / (s2.max() - s2.min() + 1e-8)
+        self._aum = {'margin': margin.cpu().numpy(), 'aum': aum.cpu().numpy(), 'aum_count': st['count'],
+                     's1': s1, 's2': s2, 'w1d': confidence.cpu().numpy()}
 
     def noise_detect_original(self, cluster_labels, labels, features):
         opt = self.opt
