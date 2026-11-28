@@ -15,6 +15,6 @@ configs_tuning_dual_v3/
 configs_grid/
 
 # local data / outputs (not in the repo)
-/data/
-/runs/
-/logs/
+/data
+/runs
+/logs
