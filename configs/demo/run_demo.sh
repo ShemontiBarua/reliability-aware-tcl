@@ -1,29 +1,38 @@
 #!/usr/bin/env bash
 # [AML project] Run one 3-epoch demo for the code videos and print ONE clear line per epoch.
-# Usage (from anywhere):  bash /home/sbarua/AML/final_Project/TCL/configs/demo/run_demo.sh <gpu> <demo config.yml>
+# Usage (activate the conda env first):
+#     bash configs/demo/run_demo.sh <gpu id> configs/demo/demo_temporal.yml
+#     DATA_DIR=/path/to/cifar bash configs/demo/run_demo.sh 0 configs/demo/demo_temporal.yml
+# DATA_DIR = folder that contains cifar-10-batches-py/ (default: ./data inside the repo).
+# All other paths are relative to the repo root: labels/ (in the repo), runs/demo/ and logs/demo/ (created).
 # The full training log goes to logs/demo/<run>.log; the terminal only shows the per-epoch summary,
 # read from the run's history.jsonl (written by the real, unchanged training code).
-# Check `nvidia-smi` first: the machine is shared.
+# On a shared machine, check `nvidia-smi` first and pick a free GPU.
 set -euo pipefail
 GPU=$1; CFG=$(readlink -f "$2")
-TCL=/home/sbarua/AML/final_Project/TCL
-OUT=/home/sbarua/AML/final_Project/runs/demo
-LOGDIR=/home/sbarua/AML/final_Project/logs/demo
-PY=~/miniconda3/envs/tcl_env/bin/python
+ROOT=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)     # repo root
+OUT="$ROOT/runs/demo"
+LOGDIR="$ROOT/logs/demo"
+PY=${PYTHON:-python}
+DATA_DIR=${DATA_DIR:-./data}
 NAME=$(basename "$CFG" .yml)
 WARMUP=$(grep -E "^warmup_epochs:" "$CFG" | awk '{print $2}')
 EPOCHS=$(grep -E "^epochs:" "$CFG" | awk '{print $2}')
-cd "$TCL"
-source ~/miniconda3/etc/profile.d/conda.sh && conda activate tcl_env
+cd "$ROOT"
 export PYTHONNOUSERSITE=1
+command -v torchrun >/dev/null || { echo "torchrun not found: activate the conda env first (see README.md)"; exit 1; }
+[ -d "$DATA_DIR/cifar-10-batches-py" ] || { echo "CIFAR-10 not found in $DATA_DIR (set DATA_DIR, see README.md)"; exit 1; }
+# use DATA_DIR: run a copy of the config with only data_folder replaced (same file name -> same run name)
+TMPCFG="$(mktemp -d)/$NAME.yml"
+sed "s#^data_folder:.*#data_folder: $DATA_DIR#" "$CFG" > "$TMPCFG"
 mkdir -p "$OUT" "$LOGDIR"
 LOG="$LOGDIR/${NAME}_$(date +%Y%m%d_%H%M%S).log"
 PORT=$(( 20000 + $(echo -n "$NAME$$" | cksum | cut -d' ' -f1) % 20000 ))
-echo "Demo: $NAME   config: $CFG   GPU $GPU"
+echo "Demo: $NAME   config: $CFG   data: $DATA_DIR   GPU $GPU"
 echo "Full training log: $LOG"
 echo "Training $EPOCHS epochs; epochs 1..$((WARMUP-1)) = warm-up (original TCL), method ON from epoch $WARMUP. About 1 minute per epoch..."
 BEFORE=$(ls -d "$OUT"/*-"$NAME" 2>/dev/null || true)
-CUDA_VISIBLE_DEVICES=$GPU torchrun --master_port $PORT --nproc_per_node 1 main.py "$CFG" > "$LOG" 2>&1 &
+CUDA_VISIBLE_DEVICES=$GPU torchrun --master_port $PORT --nproc_per_node 1 main.py "$TMPCFG" > "$LOG" 2>&1 &
 PID=$!
 
 # find this run's folder (main.py names it <timestamp>-<config name>)

@@ -2,6 +2,32 @@
 
 Team: Shemonti Barua, Jubayer Hossain, Arpita Paul.
 
+## Quick start
+Needs Linux, conda and one NVIDIA GPU (about 19 GB memory for the default batch 256).
+```bash
+# 1. clone
+git clone https://github.com/ShemontiBarua/reliability-aware-tcl.git
+cd reliability-aware-tcl
+
+# 2. environment (Python 3.10, torch 2.1.2 + CUDA 11.8)
+conda create -y -n tcl_env python=3.10
+conda activate tcl_env
+pip install torch==2.1.2 torchvision==0.16.2 --index-url https://download.pytorch.org/whl/cu118
+pip install -r requirements.txt "numpy<2" scikit-learn scipy pyyaml matplotlib
+
+# 3. torch_clustering (separate repo by the TCL authors, not included here)
+git clone --depth 1 https://github.com/Hzzone/torch_clustering tmp && mv tmp/torch_clustering . && rm -rf tmp
+
+# 4. download CIFAR-10 and CIFAR-100 into ./data
+python -c "import torchvision as tv; tv.datasets.CIFAR10('data', download=True); tv.datasets.CIFAR100('data', download=True)"
+
+# 5. run one 3-epoch demo on GPU 0 (about 3 minutes)
+bash configs/demo/run_demo.sh 0 configs/demo/demo_temporal.yml
+```
+The noisy labels and train/val splits we used are already in `labels/`. If your CIFAR data is somewhere
+else, use `DATA_DIR=/path/to/data bash configs/demo/run_demo.sh ...`. Other demos: `demo_dual.yml`,
+`demo_weighted.yml`. Full instructions: [`README_AML.md`](README_AML.md).
+
 This repository is built on the official code of **TCL** (Huang et al., *Twin Contrastive Learning with
 Noisy Labels*, CVPR 2023, https://github.com/Hzzone/TCL, upstream commit `86fc890`). All credit for the
 original method and code goes to its authors; the original README follows below. Our changes are on top,

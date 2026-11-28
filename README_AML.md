@@ -86,6 +86,7 @@ samples instead of clean vs. noisy; AUROC 0.77 vs 0.95 for the 1-D detector).
   and counting as 3.2. Tests: `python tools/test_dual_signal_v3.py`.
 - Gate (fixed before results): |corr(AUM, signal 1)| at C10 sym50 (mean over epochs 20/50/100) > 0.85 → no v3.
   Decision rule: v3 enters the grid only if its sym50 val beats both baseline and v2-agree by > 0.7 points.
+- **Result: `dual_signal_v3.py` was built for the AUM test, but the gate stopped it (correlation 0.93), so it was not used in the final grid.**
 
 ### 3.3 Confidence-based negative-pair weighting — `models/tcl/weighted_contrastive_loss.py`
 - Config: `method: weighted_negative`, `tau`, `neg_r`. A negative pair whose two images are both
@@ -157,5 +158,24 @@ prints one line per epoch showing the method is active:
 ```bash
 bash configs/demo/run_demo.sh <gpu> configs/demo/demo_temporal.yml
 ```
-The configs use absolute paths of our machine (`data_folder`, `label_file`, `split_file`, `output_root`);
-change them to your own paths.
+The demo configs use paths relative to the repo root (`labels/...`, `./runs/demo`) and are run from the
+repo root by `run_demo.sh`. The only machine-specific path is the data folder: set `DATA_DIR` (default
+`./data`, the folder that contains `cifar-10-batches-py/`), e.g.
+`DATA_DIR=/my/cifar bash configs/demo/run_demo.sh 0 configs/demo/demo_temporal.yml`.
+
+## Paths for the real experiment configs
+The label files and splits used in every run are in this repo: `labels/noise/*.npy` (incl. `cifar10n_worst.npy`)
+and `labels/splits/*.npz` (`labels/label_summary.json` = nominal vs actual noise). They are identical to the
+files our runs used, so you do not need to run `prepare_labels.py`.
+
+The real experiment configs (`configs_grid/`, not in the repo) were made by `tools/make_configs.py`, which by
+default writes absolute paths of our machine (`<parent of repo>/labels`, `/data`, `/runs`). On another
+machine, generate them with your own paths, from the repo root:
+```bash
+python tools/make_configs.py --methods baseline temporal dual_signal dual_signal_v2 weighted_negative \
+    --dual_variant agree --settings cifar10_sym90 --seeds 0 --epochs 100 \
+    --labels_dir labels --data_folder ./data --output_root ./runs
+tools/launch.sh 0 configs_generated/baseline_cifar10_sym90_seed0.yml
+```
+Or edit the four path keys in any `.yml` by hand: `data_folder`, `label_file`, `split_file`, `output_root`.
+Nothing else needs to change.

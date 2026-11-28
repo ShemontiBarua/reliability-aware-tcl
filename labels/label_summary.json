@@ -1,0 +1,170 @@
+{
+  "cifar10_sym50_seed0": {
+    "nominal": 0.5,
+    "actual_all50k": 0.4528,
+    "splits": {
+      "0": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.4518,
+        "actual_val": 0.4618
+      }
+    }
+  },
+  "cifar10_sym50_seed1": {
+    "nominal": 0.5,
+    "actual_all50k": 0.44902,
+    "splits": {
+      "1": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.44906666666666667,
+        "actual_val": 0.4486
+      }
+    }
+  },
+  "cifar10_sym50_seed2": {
+    "nominal": 0.5,
+    "actual_all50k": 0.44922,
+    "splits": {
+      "2": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.4498,
+        "actual_val": 0.444
+      }
+    }
+  },
+  "cifar10_sym90_seed0": {
+    "nominal": 0.9,
+    "actual_all50k": 0.81556,
+    "splits": {
+      "0": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.8152,
+        "actual_val": 0.8188
+      }
+    }
+  },
+  "cifar10_sym90_seed1": {
+    "nominal": 0.9,
+    "actual_all50k": 0.80944,
+    "splits": {
+      "1": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.8088,
+        "actual_val": 0.8152
+      }
+    }
+  },
+  "cifar10_sym90_seed2": {
+    "nominal": 0.9,
+    "actual_all50k": 0.80974,
+    "splits": {
+      "2": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.8095555555555556,
+        "actual_val": 0.8114
+      }
+    }
+  },
+  "cifar100_sym50_seed0": {
+    "nominal": 0.5,
+    "actual_all50k": 0.495,
+    "splits": {
+      "0": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.4962888888888889,
+        "actual_val": 0.4834
+      }
+    }
+  },
+  "cifar100_sym50_seed1": {
+    "nominal": 0.5,
+    "actual_all50k": 0.49478,
+    "splits": {
+      "1": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.4935333333333333,
+        "actual_val": 0.506
+      }
+    }
+  },
+  "cifar100_sym50_seed2": {
+    "nominal": 0.5,
+    "actual_all50k": 0.49462,
+    "splits": {
+      "2": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.49393333333333334,
+        "actual_val": 0.5008
+      }
+    }
+  },
+  "cifar100_sym90_seed0": {
+    "nominal": 0.9,
+    "actual_all50k": 0.8908,
+    "splits": {
+      "0": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.8906222222222222,
+        "actual_val": 0.8924
+      }
+    }
+  },
+  "cifar100_sym90_seed1": {
+    "nominal": 0.9,
+    "actual_all50k": 0.89106,
+    "splits": {
+      "1": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.8917111111111111,
+        "actual_val": 0.8852
+      }
+    }
+  },
+  "cifar100_sym90_seed2": {
+    "nominal": 0.9,
+    "actual_all50k": 0.89014,
+    "splits": {
+      "2": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.8903777777777778,
+        "actual_val": 0.888
+      }
+    }
+  },
+  "cifar10n_worst": {
+    "nominal": "human-worst",
+    "actual_all50k": 0.40208,
+    "splits": {
+      "0": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.40166666666666667,
+        "actual_val": 0.4058
+      },
+      "1": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.40375555555555553,
+        "actual_val": 0.387
+      },
+      "2": {
+        "n_train": 45000,
+        "n_val": 5000,
+        "actual_train": 0.4020666666666667,
+        "actual_val": 0.4022
+      }
+    }
+  }
+}
