@@ -4,6 +4,7 @@
 #     bash configs/demo/run_demo.sh <gpu id> configs/demo/demo_temporal.yml
 #     DATA_DIR=/path/to/cifar bash configs/demo/run_demo.sh 0 configs/demo/demo_temporal.yml
 # DATA_DIR = folder that contains cifar-10-batches-py/ (default: ./data inside the repo).
+# The conda env (default name tcl_env, or set TCL_ENV) is activated automatically if not active.
 # All other paths are relative to the repo root: labels/ (in the repo), runs/demo/ and logs/demo/ (created).
 # The full training log goes to logs/demo/<run>.log; the terminal only shows the per-epoch summary,
 # read from the run's history.jsonl (written by the real, unchanged training code).
@@ -19,6 +20,19 @@ NAME=$(basename "$CFG" .yml)
 WARMUP=$(grep -E "^warmup_epochs:" "$CFG" | awk '{print $2}')
 EPOCHS=$(grep -E "^epochs:" "$CFG" | awk '{print $2}')
 cd "$ROOT"
+# activate the conda env (name: TCL_ENV, default tcl_env) unless it is already active
+ENV_NAME=${TCL_ENV:-tcl_env}
+if [ "${CONDA_DEFAULT_ENV:-}" != "$ENV_NAME" ]; then
+  set +u
+  for base in "$(conda info --base 2>/dev/null || true)" "$HOME/miniconda3" "$HOME/anaconda3"; do
+    if [ -n "$base" ] && [ -f "$base/etc/profile.d/conda.sh" ]; then
+      source "$base/etc/profile.d/conda.sh"
+      conda activate "$ENV_NAME" 2>/dev/null && break
+    fi
+  done
+  set -u
+fi
+[ "${CONDA_DEFAULT_ENV:-}" = "$ENV_NAME" ] || echo "Warning: conda env '$ENV_NAME' not found; using the current python/torchrun"
 export PYTHONNOUSERSITE=1
 command -v torchrun >/dev/null || { echo "torchrun not found: activate the conda env first (see README.md)"; exit 1; }
 [ -d "$DATA_DIR/cifar-10-batches-py" ] || { echo "CIFAR-10 not found in $DATA_DIR (set DATA_DIR, see README.md)"; exit 1; }
