@@ -1,3 +1,25 @@
+# Reliability-Aware Twin Contrastive Learning with Noisy Labels (CS 8267 course project)
+
+Team: Shemonti Barua, Jubayer Hossain, Arpita Paul.
+
+This repository is built on the official code of **TCL** (Huang et al., *Twin Contrastive Learning with
+Noisy Labels*, CVPR 2023, https://github.com/Hzzone/TCL, upstream commit `86fc890`). All credit for the
+original method and code goes to its authors; the original README follows below. Our changes are on top,
+in separate commits:
+
+| Modification | File |
+|---|---|
+| 3.1 Temporal smoothing of the clean-score w_i | `models/tcl/temporal_confidence.py` |
+| 3.2 Two-signal (prototype + classifier) noise detector, and its v2 variants | `models/tcl/dual_signal_noise_detector.py`, `models/tcl/dual_signal_v2.py` |
+| 3.3 Confidence-based negative-pair weighting | `models/tcl/weighted_contrastive_loss.py` |
+
+- What we changed, how to run, and how we checked each modification: [`README_AML.md`](README_AML.md)
+- Final results (5 methods × 5 settings × 3 seeds = 75 runs): [`results/grid/GRID_RESULTS.md`](results/grid/GRID_RESULTS.md)
+- Tuning reports and plots: [`results/`](results/)
+- Short 3-epoch demos: [`configs/demo/`](configs/demo/)
+
+---
+
 ## Twin Contrastive Learning with Noisy Labels
 
 This repo provides the official PyTorch implementation of our [TCL](https://arxiv.org/abs/2303.06930) accepted by **CVPR 2023**.

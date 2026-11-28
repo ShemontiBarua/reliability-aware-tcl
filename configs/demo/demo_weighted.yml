@@ -1,0 +1,35 @@
+# [AML project] DEMO config for code videos - copy of configs_grid/weightedneg_cifar10_sym90_seed0.yml (frozen grid setting).
+# Only changes: epochs 100 -> 3, warmup_epochs 20 -> 2 (TCL rule: epoch e uses the method when e >= warmup_epochs, so epoch 1 = warm-up, method active from epoch 2),
+# output_root -> runs/demo, run_name removed (main.py then uses a time-stamped name, so it can be re-run).
+batch_size: 256
+num_devices: -1
+wandb: false
+project_name: noise_label
+entity: zzhuang
+dataset: cifar10
+resized_crop_scale: 0.2
+label_file: /home/sbarua/AML/final_Project/labels/noise/cifar10_sym90_seed0.npy
+encoder_name: bigresnet18_preact
+feat_dim: 256
+img_size: 32
+learning_rate: 0.03
+learning_eta_min: 0.01
+syncbn: true
+reassign: 1
+save_freq: 1
+temp: 0.25
+use_gaussian_blur: false
+weight_decay: 0.001
+dist: true
+num_workers: 8
+model_name: tcl
+mixup_alpha: 1.0
+data_folder: /home/sbarua/AML/final_Project/data
+split_file: /home/sbarua/AML/final_Project/labels/splits/cifar10_sym90_seed0.npz
+seed: 0
+method: weighted_negative
+tau: 0.8
+neg_r: 0.5
+epochs: 3
+warmup_epochs: 2
+output_root: /home/sbarua/AML/final_Project/runs/demo

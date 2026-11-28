@@ -137,3 +137,25 @@ python tools/make_configs.py --methods baseline --settings cifar10_sym90 --seeds
 # 3. launch on a free GPU (check nvidia-smi first — shared machine)
 tools/launch.sh 0 configs_generated/baseline_cifar10_sym90_seed0.yml
 ```
+
+## Results (`results/`)
+| Path | Content |
+|---|---|
+| `results/grid/GRID_RESULTS.md` | **final table**: test accuracy, mean ± std over 3 seeds, difference from baseline |
+| `results/grid/runs/<run>/` | `results.json` (final numbers) and `history.jsonl` (one row per epoch: val acc, AUROC, method diagnostics) for all 75 runs |
+| `results/tuning/` | Step 7 tuning on CIFAR-10 sym90 (validation only) + plots |
+| `results/tuning_dual_v2/` | the four 3.2 v2 variants; `agree` chosen by sym50 validation |
+| `results/aum_check/` | AUM gate (3.2 v3 not used: corr(AUM, signal 1) = 0.93 > 0.85) |
+
+Frozen settings (chosen on noisy validation only, before any test accuracy was read):
+beta 0.5, tau 0.8, neg_r 0.5, dual v2 variant `agree`. Checkpoints, logs and data are not in this repo (too large).
+
+## Demos (3 epochs, for the code videos)
+`configs/demo/demo_{temporal,dual,weighted}.yml` are the frozen CIFAR-10 sym90 seed-0 configs with only
+`epochs: 3` and `warmup_epochs: 2` (epoch 1 = warm-up, method on from epoch 2). `run_demo.sh` runs one and
+prints one line per epoch showing the method is active:
+```bash
+bash configs/demo/run_demo.sh <gpu> configs/demo/demo_temporal.yml
+```
+The configs use absolute paths of our machine (`data_folder`, `label_file`, `split_file`, `output_root`);
+change them to your own paths.
